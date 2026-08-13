@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "prompts_dir": "prompts",
+  "manifest": "prompts/manifest.json",
+  "template": "templates/prompt.md",
+  "required_sections": [
+    "Role",
+    "Task",
+    "Constraints",
+    "Output"
+  ]
+}
