@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=lib/manifest.sh
+source "$ROOT_DIR/lib/manifest.sh"
+
+usage() {
+  cat <<'USAGE'
+prompts-init - scaffold a prompts directory and manifest
+
+Usage:
+  bin/prompts-init [options]
+
+Options:
+  --dir DIR        prompts directory (default: prompts)
+  --template FILE  prompt template (default: templates/prompt.md)
+  --name NAME      starter prompt name (default: starter)
+  --force          replace an existing starter prompt
+  --dry-run        show actions without writing
+  -h, --help       show this help
+
+Exit codes:
+  0 success
+  1 write or validation problem
+  2 usage problem
+USAGE
+}
+
+DIR="prompts"
+TEMPLATE=""
+NAME="starter"
+FORCE=0
+DRY_RUN=0
+
+while (($#)); do
+  case "$1" in
+    --dir)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      DIR=$2
+      shift 2
+      ;;
+    --template)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      TEMPLATE=$2
+      shift 2
+      ;;
+    --name)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      NAME=$2
+      shift 2
+      ;;
+    --force)
+      FORCE=1
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -z "$DIR" || -z "$NAME" ]]; then
+  usage >&2
+  exit 2
+fi
+if [[ ! "$NAME" =~ ^[a-z0-9][a-z0-9_-]{0,30}$ ]]; then
+  printf 'invalid prompt name: %s\n' "$NAME" >&2
+  exit 2
+fi
+if [[ -z "$TEMPLATE" ]]; then
+  TEMPLATE="$ROOT_DIR/templates/prompt.md"
+fi
+
+CONFIG_FILE="$ROOT_DIR/config/prompts.json"
+MANIFEST_FILE="$DIR/manifest.json"
+PROMPT_FILE="$DIR/$NAME.md"
+
+if [[ ! -f "$CONFIG_FILE" ]]; then
+  printf 'missing config: %s\n' "$CONFIG_FILE" >&2
+  exit 1
+fi
+manifest_json_valid "$CONFIG_FILE" || { printf 'invalid config json\n' >&2; exit 1; }
+
+SECTIONS="$(manifest_config_get "$CONFIG_FILE" required_sections | paste -sd, -)"
+if [[ -z "$SECTIONS" ]]; then
+  printf 'config has no required_sections\n' >&2
+  exit 1
+fi
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  printf 'would create %s\n' "$DIR"
+  printf 'would write %s\n' "$PROMPT_FILE"
+  printf 'would update %s\n' "$MANIFEST_FILE"
+  exit 0
+fi
+
+mkdir -p -- "$DIR"
+
+if [[ -f "$PROMPT_FILE" && "$FORCE" -ne 1 ]]; then
+  printf 'keeping existing prompt: %s\n' "$PROMPT_FILE"
+else
+  if [[ ! -f "$TEMPLATE" ]]; then
+    printf 'missing template: %s\n' "$TEMPLATE" >&2
+    exit 1
+  fi
+  sed "s/__PROMPT_NAME__/$NAME/g" "$TEMPLATE" > "$PROMPT_FILE"
+  printf 'wrote prompt: %s\n' "$PROMPT_FILE"
+fi
+
+manifest_upsert_entry "$MANIFEST_FILE" "$NAME" "$NAME.md" "$SECTIONS"
+printf 'updated manifest: %s\n' "$MANIFEST_FILE"
