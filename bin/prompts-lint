@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=lib/manifest.sh
+source "$ROOT_DIR/lib/manifest.sh"
+
+usage() {
+  cat <<'USAGE'
+prompts-lint - check prompt files and manifest
+
+Usage:
+  bin/prompts-lint [options]
+
+Options:
+  --dir DIR        prompts directory (default: prompts)
+  --manifest FILE  manifest path (default: DIR/manifest.json)
+  --strict         treat unlisted prompt files as errors
+  --json           print a JSON report
+  -h, --help       show this help
+
+Exit codes:
+  0 clean
+  1 lint failures
+  2 usage or missing files
+USAGE
+}
+
+DIR="prompts"
+MANIFEST=""
+STRICT=0
+JSON=0
+
+while (($#)); do
+  case "$1" in
+    --dir)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      DIR=$2
+      shift 2
+      ;;
+    --manifest)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      MANIFEST=$2
+      shift 2
+      ;;
+    --strict)
+      STRICT=1
+      shift
+      ;;
+    --json)
+      JSON=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -z "$MANIFEST" ]]; then
+  MANIFEST="$DIR/manifest.json"
+fi
+if [[ ! -d "$DIR" ]]; then
+  printf 'missing prompts directory: %s\n' "$DIR" >&2
+  exit 2
+fi
+if [[ ! -f "$MANIFEST" ]]; then
+  printf 'missing manifest: %s\n' "$MANIFEST" >&2
+  exit 2
+fi
+manifest_json_valid "$MANIFEST" || { printf 'invalid manifest json\n' >&2; exit 2; }
+
+CONFIG_FILE="$ROOT_DIR/config/prompts.json"
+if [[ ! -f "$CONFIG_FILE" ]]; then
+  printf 'missing config: %s\n' "$CONFIG_FILE" >&2
+  exit 2
+fi
+SECTIONS="$(manifest_config_get "$CONFIG_FILE" required_sections | paste -sd, -)"
+if [[ -z "$SECTIONS" ]]; then
+  printf 'config has no required_sections\n' >&2
+  exit 2
+fi
+
+python3 - "$MANIFEST" "$DIR" "$SECTIONS" "$STRICT" "$JSON" <<'PY'
+import json
+import os
+import sys
+
+manifest_path, prompts_dir, sections_raw, strict_raw, json_raw = sys.argv[1:6]
+required = [item for item in sections_raw.split(",") if item]
+strict = strict_raw == "1"
+as_json = json_raw == "1"
+
+with open(manifest_path, "r", encoding="utf-8") as handle:
+    manifest = json.load(handle)
+
+errors = []
+warnings = []
+entries = manifest.get("prompts", [])
+seen = set()
+listed = set()
+for entry in entries:
+    name = str(entry.get("name", ""))
+    filename = str(entry.get("file", ""))
+    listed.add(filename)
+    if not name or not filename:
+        errors.append("manifest entry missing name or file")
+        continue
+    if name in seen:
+        errors.append(f"duplicate manifest entry: {name}")
+    seen.add(name)
+    path = os.path.join(prompts_dir, filename)
+    if not os.path.isfile(path):
+        errors.append(f"missing prompt file: {path}")
+        continue
+    with open(path, "r", encoding="utf-8") as handle:
+        text = handle.read()
+    for section in required:
+        if f"## {section}" not in text:
+            errors.append(f"{filename}: missing section {section}")
+
+for filename in sorted(os.listdir(prompts_dir)):
+    if filename.endswith(".md") and filename not in listed:
+        warnings.append(f"unlisted prompt: {filename}")
+
+status = "ok" if not errors else "failed"
+if as_json:
+    print(json.dumps({"status": status, "errors": errors, "warnings": warnings}, indent=2))
+else:
+    for item in errors:
+        print(f"error: {item}")
+    for item in warnings:
+        print(f"warning: {item}")
+    print(f"checked {len(entries)} prompt(s): {status}")
+
+if errors or (strict and warnings):
+    raise SystemExit(1)
+PY
